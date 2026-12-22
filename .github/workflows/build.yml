@@ -15,12 +15,77 @@ jobs:
       - name: Download project
         uses: actions/checkout@v4
 
+      - name: Prepare Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
       - name: Extract project
         run: unzip -q NordTV_project.zip
 
-      - name: Show project files and MainActivity
+      - name: Patch Gradle and MainActivity
         run: |
-          find NordTV -maxdepth 6 -not -path '*/.*'
-          echo "=== MAIN ACTIVITY ==="
-          find NordTV -name "MainActivity.*" -exec cat {} +
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
 
+          g = Path("NordTV/app/build.gradle")
+          gs = g.read_text()
+          gs = re.sub(r'minSdk(?:Version)?\s*=?\s*\d+', 'minSdk 21', gs)
+          gs = re.sub(r'targetSdk(?:Version)?\s*=?\s*\d+', 'targetSdk 33', gs)
+          gs = gs.replace(
+              "    defaultConfig {",
+              "    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }\n    kotlinOptions {\n        jvmTarget = '17'\n    }\n    defaultConfig {"
+          )
+          g.write_text(gs)
+
+          ma = next(Path("NordTV").rglob("MainActivity.kt"))
+          s = ma.read_text()
+
+          # 1. Фикс навигации пульта (фокус на кнопку НАСТРОЙКА)
+          s = s.replace('val settings = TextView(this).apply {', 'val settings = TextView(this).apply {\n            id = 9991')
+          s = s.replace('isFocusable = true\n            setOnClickListener', 'isFocusable = true\n            isFocusableInTouchMode = true\n            setOnClickListener')
+          s = s.replace('isFocusableInTouchMode = true\n                background = bg(', 'isFocusableInTouchMode = true\n                nextFocusUpId = 9991\n                background = bg(')
+
+          # 2. Минималистичный нижний док вместо сетки на весь экран
+          s = s.replace('val subtitle = TextView(this).apply {', 'root.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))\n        val subtitle = TextView(this).apply {\n            visibility = View.GONE')
+          s = s.replace('root.addView(allGrid, LinearLayout.LayoutParams(-1, 0, 1f))', 'settings.nextFocusDownId = if (allGrid.childCount > 0) allGrid.getChildAt(0).id else View.NO_ID\n        root.addView(allGrid, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))')
+          s = s.replace('makeGrid(shownApps.filter { showHidden || it.pkg !in favorites }, pm, favorites, hidden, 5, 112)', 'makeGrid(shownApps, pm, favorites, hidden, 6, 86)')
+          s = s.replace('if (!showHidden && favoriteApps.isNotEmpty()) {', 'if (false) {')
+          s = s.replace('LinearLayout.LayoutParams(dp(52), dp(52))', 'LinearLayout.LayoutParams(dp(40), dp(40))')
+
+          # 3. Автоповтор погоды при сбое и кэш последней температуры
+          s = s.replace('text = "Подгорица · загружаем погоду…"', 'text = prefs.getString("w_cache", "Подгорица · загружаем погоду…")')
+          s = s.replace(
+              'if (::weatherText.isInitialized) weatherText.text = "$temp°  ·  ${weatherLabel(code)} · Подгорица"',
+              'val wStr = "$temp° · ${weatherLabel(code)} · Подгорица"\n                    prefs.edit().putString("w_cache", wStr).apply()\n                    if (::weatherText.isInitialized) weatherText.text = wStr'
+          )
+          s = s.replace(
+              'runOnUiThread { if (::weatherText.isInitialized) weatherText.text = "Погода Подгорицы недоступна" }',
+              'handler.postDelayed({ fetchWeather() }, 10_000)'
+          )
+
+          # 4. Дневное освещение фона с 07:00 до 17:00
+          s = s.replace(
+              'canvas.drawBitmap(bitmap, null, RectF(left, top, left + dw, top + dh), imagePaint)',
+              'val hNow = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)\n            imagePaint.colorFilter = if (hNow in 7..16) ColorMatrixColorFilter(ColorMatrix(floatArrayOf(1.35f,0.08f,0.05f,0f,38f, 0.05f,1.38f,0.08f,0f,44f, 0.05f,0.12f,1.42f,0f,52f, 0f,0f,0f,1f,0f))) else null\n            canvas.drawBitmap(bitmap, null, RectF(left, top, left + dw, top + dh), imagePaint)'
+          )
+
+          ma.write_text(s)
+          PY
+
+      - name: Build APK
+        working-directory: NordTV
+        run: gradle assembleDebug
+
+      - name: Save APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nord-TV-APK
+          path: NordTV/app/build/outputs/apk/debug/app-debug.apk
