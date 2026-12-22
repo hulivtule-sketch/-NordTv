@@ -15,50 +15,12 @@ jobs:
       - name: Download project
         uses: actions/checkout@v4
 
-      - name: Prepare Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Prepare Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
       - name: Extract project
         run: unzip -q NordTV_project.zip
 
-      - name: Fix Java, Kotlin and SDK versions
+      - name: Show project files and MainActivity
         run: |
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
-          p = Path("NordTV/app/build.gradle")
-          s = p.read_text()
-          s = re.sub(r'minSdk(?:Version)?\s*=?\s*\d+', 'minSdk 21', s)
-          s = re.sub(r'targetSdk(?:Version)?\s*=?\s*\d+', 'targetSdk 33', s)
-          s = s.replace(
-              "    defaultConfig {",
-              """    compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-              kotlinOptions {
-                  jvmTarget = '17'
-              }
-              defaultConfig {"""
-          )
-          p.write_text(s)
-          PY
-
-      - name: Build APK
-        working-directory: NordTV
-        run: gradle assembleDebug
-
-      - name: Save APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Nord-TV-APK
-          path: NordTV/app/build/outputs/apk/debug/app-debug.apk
+          find NordTV -maxdepth 6 -not -path '*/.*'
+          echo "=== MAIN ACTIVITY ==="
+          find NordTV -name "MainActivity.*" -exec cat {} +
 
